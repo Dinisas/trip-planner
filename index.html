@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trip Planner — HK → Vietnam → Thailand</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel-2:#1c2430; --line:#2a323d;
+    --ink:#e6edf3; --ink-dim:#8b98a5; --ink-faint:#5d6874;
+    --confirmed:#3fb950; --candidate:#d29922; --cut:#6e7681; --transit:#58a6ff;
+    --danger:#f85149;
+  }
+  @media (prefers-color-scheme: light){
+    :root{
+      --bg:#f6f8fa; --panel:#fff; --panel-2:#f0f3f6; --line:#d8dee4;
+      --ink:#1f2328; --ink-dim:#59636e; --ink-faint:#8c959f;
+    }
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+    background:var(--bg); color:var(--ink); height:100vh; overflow:hidden;
+    display:grid; grid-template-columns:380px 1fr 420px;
+  }
+  @media (max-width:1200px){ body{grid-template-columns:340px 1fr} #chat{display:none} }
+  @media (max-width:860px){
+    body{grid-template-columns:1fr; grid-template-rows:45vh 55vh; overflow:auto}
+  }
+
+  /* ---------- chat / agent panel ---------- */
+  #chat{
+    background:var(--panel); border-left:1px solid var(--line);
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  #chat header{display:flex; align-items:baseline; justify-content:space-between; gap:8px}
+  .status{font-size:11px; color:var(--ink-faint)}
+  .status.on{color:var(--confirmed)} .status.off{color:var(--danger)}
+
+  #thread{flex:1; overflow-y:auto; padding:14px 16px; display:flex; flex-direction:column; gap:10px}
+  .msg{font-size:13.5px; line-height:1.55; max-width:100%}
+  .msg.user{
+    align-self:flex-end; background:var(--panel-2); border:1px solid var(--line);
+    padding:8px 11px; border-radius:10px 10px 2px 10px; max-width:88%;
+  }
+  .msg.agent{white-space:pre-wrap; word-wrap:break-word}
+  .msg.agent code{background:var(--panel-2); padding:1px 4px; border-radius:3px;
+    font:12px ui-monospace,Menlo,monospace}
+
+  /* the loop, made visible */
+  .trace{
+    border-left:2px solid var(--line); margin:2px 0 2px 3px; padding:2px 0 2px 11px;
+    display:flex; flex-direction:column; gap:5px;
+  }
+  .ev{font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--ink-faint);
+      display:flex; gap:6px; align-items:baseline; flex-wrap:wrap}
+  .ev .tool{color:var(--transit); font-weight:600}
+  .ev .args{color:var(--ink-dim); word-break:break-all}
+  .ev .srv{
+    font-size:9.5px; text-transform:uppercase; letter-spacing:.04em;
+    background:var(--panel-2); border:1px solid var(--line);
+    padding:0 4px; border-radius:3px; color:var(--ink-faint);
+  }
+  .ev.ok .tool{color:var(--confirmed)}
+  .ev.err{color:var(--danger)}
+  .ev.thinking{color:var(--candidate)}
+
+  .dots::after{content:'';animation:dots 1.2s steps(4,end) infinite}
+  @keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
+
+  #composer{border-top:1px solid var(--line); padding:10px 12px; background:var(--panel)}
+  #q{
+    width:100%; resize:none; background:var(--panel-2); color:var(--ink);
+    border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+    font:inherit; font-size:13.5px; min-height:38px; max-height:120px;
+  }
+  #q:focus{outline:none; border-color:var(--ink-faint)}
+  .suggest{display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px}
+  .suggest button{
+    font:inherit; font-size:11px; padding:3px 8px; border-radius:99px; cursor:pointer;
+    background:var(--panel-2); border:1px solid var(--line); color:var(--ink-dim);
+  }
+  .suggest button:hover{color:var(--ink); border-color:var(--ink-faint)}
+  .hint{font-size:10.5px; color:var(--ink-faint); margin-top:6px}
+
+  /* ---------- left rail ---------- */
+  aside{
+    background:var(--panel); border-right:1px solid var(--line);
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  header{padding:18px 20px 14px; border-bottom:1px solid var(--line)}
+  h1{font-size:16px; font-weight:650; letter-spacing:-.01em}
+  .sub{font-size:12.5px; color:var(--ink-dim); margin-top:3px}
+
+  .warn{
+    margin:12px 20px 0; padding:9px 11px; border-radius:7px; font-size:12.5px;
+    background:color-mix(in srgb, var(--danger) 12%, transparent);
+    border:1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+    color:var(--ink);
+  }
+  .warn b{color:var(--danger)}
+
+  .filters{display:flex; gap:6px; padding:12px 20px; flex-wrap:wrap}
+  .chip{
+    font:inherit; font-size:12px; padding:4px 10px; border-radius:99px; cursor:pointer;
+    background:var(--panel-2); border:1px solid var(--line); color:var(--ink-dim);
+    transition:.12s;
+  }
+  .chip[aria-pressed="true"]{color:var(--ink); border-color:var(--ink-faint)}
+  .chip .dot{display:inline-block;width:7px;height:7px;border-radius:99px;margin-right:5px}
+
+  .list{overflow-y:auto; padding:0 12px 24px; flex:1}
+  .stop{
+    display:grid; grid-template-columns:26px 1fr auto; gap:10px; align-items:start;
+    padding:10px; border-radius:8px; cursor:pointer; border:1px solid transparent;
+    position:relative;
+  }
+  .stop:hover{background:var(--panel-2)}
+  .stop.active{background:var(--panel-2); border-color:var(--ink-faint)}
+  .stop .num{
+    width:24px;height:24px;border-radius:99px; display:grid;place-items:center;
+    font-size:11px; font-weight:650; color:#0b0e12; margin-top:1px;
+  }
+  .stop .name{font-weight:600; font-size:14px; letter-spacing:-.01em}
+  .stop .meta{font-size:12px; color:var(--ink-dim); margin-top:1px}
+  .stop .nights{font-size:11.5px; color:var(--ink-faint); white-space:nowrap; margin-top:3px}
+  .stop.cut .name{text-decoration:line-through; color:var(--ink-faint)}
+
+  .hop{
+    margin:0 0 0 22px; padding:5px 0 5px 16px; border-left:2px dotted var(--line);
+    font-size:11.5px; color:var(--ink-faint);
+  }
+  .hop.air{border-left-style:solid; border-left-color:var(--transit)}
+  .hop.border{border-left-color:var(--danger); color:var(--danger)}
+
+  .sect{
+    font-size:10.5px; text-transform:uppercase; letter-spacing:.09em; font-weight:650;
+    color:var(--ink-faint); padding:16px 10px 6px;
+  }
+
+  /* ---------- map ---------- */
+  main{position:relative}
+  #map{width:100%; height:100%; background:var(--bg)}
+  .leaflet-container{background:var(--bg)}
+
+  .card{
+    position:absolute; right:14px; top:14px; width:320px; z-index:1000;
+    background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:16px; box-shadow:0 8px 32px rgba(0,0,0,.35); display:none;
+  }
+  .card.show{display:block}
+  .card h2{font-size:15px; margin-bottom:2px}
+  .card .c-meta{font-size:12px; color:var(--ink-dim); margin-bottom:9px}
+  .card p{font-size:13px; color:var(--ink-dim); line-height:1.5}
+  .card .path{
+    margin-top:11px; font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--ink-faint); word-break:break-all;
+  }
+  .card .x{position:absolute; right:10px; top:8px; cursor:pointer; color:var(--ink-faint);
+    background:none;border:0;font-size:18px;line-height:1}
+  .card .x:hover{color:var(--ink)}
+
+  .foot{
+    padding:11px 20px; border-top:1px solid var(--line); font-size:11.5px;
+    color:var(--ink-faint); background:var(--panel);
+  }
+  .foot code{font:11px ui-monospace,Menlo,monospace; color:var(--ink-dim)}
+
+  .badge{
+    display:inline-block; font-size:10px; font-weight:650; padding:1px 6px;
+    border-radius:4px; text-transform:uppercase; letter-spacing:.05em; margin-left:6px;
+    vertical-align:1px;
+  }
+</style>
+</head>
+<body>
+
+<aside>
+  <header>
+    <h1 id="title">Trip</h1>
+    <div class="sub" id="subtitle"></div>
+  </header>
+
+  <div class="warn" id="tetwarn"></div>
+
+  <div class="filters">
+    <button class="chip" data-f="confirmed" aria-pressed="true"><span class="dot" style="background:var(--confirmed)"></span>Confirmed</button>
+    <button class="chip" data-f="candidate" aria-pressed="true"><span class="dot" style="background:var(--candidate)"></span>Candidate</button>
+    <button class="chip" data-f="transit"   aria-pressed="true"><span class="dot" style="background:var(--transit)"></span>Transit</button>
+    <button class="chip" data-f="cut"       aria-pressed="false"><span class="dot" style="background:var(--cut)"></span>Cut</button>
+  </div>
+
+  <div class="list" id="list"></div>
+
+  <div class="foot">
+    Generated from <code>wiki/places/*.md</code>. Edit the markdown, run
+    <code>python frontend/build_map.py</code>, refresh.
+  </div>
+</aside>
+
+<main>
+  <div id="map"></div>
+  <div class="card" id="card">
+    <button class="x" id="cardx">×</button>
+    <h2 id="c-title"></h2>
+    <div class="c-meta" id="c-meta"></div>
+    <p id="c-blurb"></p>
+    <p id="c-detail" style="margin-top:8px"></p>
+    <div class="path" id="c-path"></div>
+  </div>
+</main>
+
+<aside id="chat">
+  <header style="padding:18px 16px 12px; border-bottom:1px solid var(--line)">
+    <h1 style="font-size:15px">Ask the agent</h1>
+    <span class="status" id="status">connecting…</span>
+  </header>
+
+  <div id="thread">
+    <div class="msg agent" style="color:var(--ink-dim)">Ask me about the trip. I'll read the wiki, search the sources, and check live data — you'll see every tool call as I make it.</div>
+  </div>
+
+  <div id="composer">
+    <div class="suggest">
+      <button>What are the biggest risks on this trip?</button>
+      <button>Which train crosses into Vietnam, and what if it's full?</button>
+      <button>What's still unverified about the visas?</button>
+      <button>What's the weather in Hanoi in late January?</button>
+    </div>
+    <textarea id="q" placeholder="Ask something…  (Enter to send)"></textarea>
+    <div class="hint">Read-only. The agent can propose bookings, never make them.</div>
+  </div>
+</aside>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="stops.js"></script>
+<script>
+const T = window.TRIP;
+const COLOR = {confirmed:'#3fb950', candidate:'#d29922', cut:'#6e7681', transit:'#58a6ff'};
+const active = new Set(['confirmed','candidate','transit']);
+
+document.getElementById('title').textContent = T.title;
+
+/* ---- dates: derive arrival for each stop by accumulating nights ---- */
+const start = new Date(T.startDate + 'T00:00:00Z');
+const fmt = d => d.toLocaleDateString('en-GB', {day:'numeric', month:'short', timeZone:'UTC'});
+let cursor = new Date(start);
+const route = T.stops.filter(s => s.leg > 0).sort((a,b) => a.leg - b.leg);
+route.forEach(s => {
+  s.arrive = new Date(cursor);
+  cursor.setUTCDate(cursor.getUTCDate() + s.nights);
+  s.depart = new Date(cursor);
+});
+const end = cursor;
+
+document.getElementById('subtitle').textContent =
+  `${route.length} stops · ${T.totalNights} nights · ${fmt(start)} → ${fmt(end)} 2027`;
+
+/* ---- the Tết check: does the plan actually clear the wall? ---- */
+const tet = new Date(T.tet + 'T00:00:00Z');
+const hcmc = route.find(s => s.slug === 'ho-chi-minh-city');
+const warn = document.getElementById('tetwarn');
+if (hcmc) {
+  const days = Math.round((tet - hcmc.depart) / 86400000);
+  warn.innerHTML = days >= 0
+    ? `<b>Tết / 春节 = Sat 6 Feb.</b> Draft leaves Vietnam ${fmt(hcmc.depart)} — clearing it by <b>${days} day${days===1?'':'s'}</b>. Every added night eats that margin.`
+    : `<b>⚠ Tết collision.</b> Draft is still in Vietnam <b>${-days} day(s) past 6 Feb</b>. Cut nights.`;
+}
+
+/* ---- map ---- */
+const map = L.map('map', {zoomControl:false, worldCopyJump:true}).setView([19, 106], 5);
+L.control.zoom({position:'bottomright'}).addTo(map);
+const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+L.tileLayer(
+  `https://{s}.basemaps.cartocdn.com/${dark ? 'dark_all' : 'light_all'}/{z}/{x}/{y}{r}.png`,
+  {attribution:'© OpenStreetMap · © CARTO', maxZoom:18, subdomains:'abcd'}
+).addTo(map);
+
+const layer = L.layerGroup().addTo(map);
+const markers = {};
+
+function render() {
+  layer.clearLayers();
+  const shown = route.filter(s => active.has(s.status));
+
+  // the route line: solid where confirmed, dashed where still up for debate
+  for (let i = 0; i < shown.length - 1; i++) {
+    const a = shown[i], b = shown[i+1];
+    const provisional = a.status === 'candidate' || b.status === 'candidate';
+    L.polyline([[a.lat,a.lon],[b.lat,b.lon]], {
+      color: a.hopMode === 'air' ? COLOR.transit : (provisional ? COLOR.candidate : COLOR.confirmed),
+      weight: a.hopMode === 'air' ? 2 : 3,
+      opacity: .75,
+      dashArray: a.hopMode === 'air' ? '3,7' : (provisional ? '6,6' : null),
+    }).addTo(layer);
+  }
+
+  T.stops.filter(s => active.has(s.status)).forEach(s => {
+    const m = L.circleMarker([s.lat, s.lon], {
+      radius: s.status === 'transit' ? 5 : 7,
+      color: '#0b0e12', weight: 1.5,
+      fillColor: COLOR[s.status], fillOpacity: 1,
+    }).addTo(layer).on('click', () => select(s.slug));
+    m.bindTooltip(s.title, {direction:'top', offset:[0,-8]});
+    markers[s.slug] = m;
+  });
+}
+
+/* ---- itinerary list ---- */
+function buildList() {
+  const el = document.getElementById('list');
+  el.innerHTML = '';
+  const add = (s) => {
+    const d = document.createElement('div');
+    d.className = `stop ${s.status}`;
+    d.dataset.slug = s.slug;
+    const when = s.leg > 0 && s.nights > 0
+      ? `${fmt(s.arrive)} – ${fmt(s.depart)}`
+      : (s.leg > 0 ? fmt(s.arrive) : '—');
+    d.innerHTML = `
+      <div class="num" style="background:${COLOR[s.status]}">${s.leg || '·'}</div>
+      <div>
+        <div class="name">${s.title}</div>
+        <div class="meta">${when} · ${s.country}</div>
+      </div>
+      <div class="nights">${s.nights ? s.nights + 'n' : ''}</div>`;
+    d.onclick = () => select(s.slug);
+    el.appendChild(d);
+
+    if (s.hopNote && s.leg > 0) {
+      const h = document.createElement('div');
+      const isBorder = s.hopNote.includes('BORDER');
+      h.className = 'hop' + (s.hopMode === 'air' ? ' air' : '') + (isBorder ? ' border' : '');
+      h.textContent = s.hopNote;
+      el.appendChild(h);
+    }
+  };
+
+  route.filter(s => active.has(s.status)).forEach(add);
+
+  const cut = T.stops.filter(s => s.leg === 0 && active.has(s.status));
+  if (cut.length) {
+    const h = document.createElement('div');
+    h.className = 'sect';
+    h.textContent = 'Off the route (old plan)';
+    el.appendChild(h);
+    cut.forEach(add);
+  }
+}
+
+/* ---- selection ---- */
+function select(slug) {
+  const s = T.stops.find(x => x.slug === slug);
+  if (!s) return;
+  document.querySelectorAll('.stop').forEach(e =>
+    e.classList.toggle('active', e.dataset.slug === slug));
+  const badge = `<span class="badge" style="background:${COLOR[s.status]};color:#0b0e12">${s.status}</span>`;
+  document.getElementById('c-title').innerHTML = s.title + badge;
+  document.getElementById('c-meta').textContent =
+    s.leg > 0 ? `Stop ${s.leg} · ${s.nights} night${s.nights===1?'':'s'} · ${s.country}` : s.country;
+  document.getElementById('c-blurb').textContent = s.blurb;
+  document.getElementById('c-detail').textContent = s.detail;
+  document.getElementById('c-path').textContent = `wiki/places/${s.slug}.md`;
+  document.getElementById('card').classList.add('show');
+  map.panTo([s.lat, s.lon], {animate:true});
+  markers[slug]?.openTooltip();
+}
+document.getElementById('cardx').onclick = () =>
+  document.getElementById('card').classList.remove('show');
+
+/* ---- filters ---- */
+document.querySelectorAll('.chip').forEach(btn => {
+  btn.onclick = () => {
+    const f = btn.dataset.f;
+    const on = btn.getAttribute('aria-pressed') === 'true';
+    btn.setAttribute('aria-pressed', String(!on));
+    on ? active.delete(f) : active.add(f);
+    render(); buildList();
+  };
+});
+
+render();
+buildList();
+map.fitBounds(route.map(s => [s.lat, s.lon]), {padding:[60,60]});
+
+/* =====================================================================
+   THE AGENT PANEL
+   Streams the loop from POST /api/chat as Server-Sent Events. Every tool
+   call the model makes shows up here the moment it happens — which is the
+   whole point: an agent loop is just ask -> pick a tool -> run it -> repeat,
+   and that's a lot more convincing to watch than to be told.
+   ===================================================================== */
+const thread  = document.getElementById('thread');
+const box     = document.getElementById('q');
+const statusEl= document.getElementById('status');
+let history = [];        // [{role, content}] — so follow-up questions have context
+let busy = false;
+
+/* --- WHERE IS THE AGENT? ------------------------------------------------
+   The two halves of this app live in different places:
+
+     the MAP    -> static files. GitHub Pages hosts them, always up, free.
+     the AGENT  -> an 18 GB model on Dinis's RTX 5090. Only up when his PC is.
+
+   So the page can't assume the backend is same-origin. It looks in three
+   places, in order:
+     1. ?api=https://xyz.trycloudflare.com   (the link Dinis shares)
+     2. localStorage                          (remembered from last time)
+     3. same origin                           (running locally via server.py)
+   ---------------------------------------------------------------------- */
+const params = new URLSearchParams(location.search);
+let API   = params.get('api')   || localStorage.getItem('trip_api')   || '';
+let token = params.get('token') || localStorage.getItem('trip_token') || '';
+if (params.get('api'))   localStorage.setItem('trip_api', API);
+if (params.get('token')) localStorage.setItem('trip_token', token);
+const api = path => (API ? API.replace(/\/$/, '') : '') + path;
+
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = 'status ' + (cls || '');
+}
+
+function connect() {
+  setStatus('connecting…', '');
+  fetch(api('/api/health')).then(r => r.json()).then(h => {
+    setStatus(h.ok ? h.detail.replace('Ollama OK · ', '') : h.detail, h.ok ? 'on' : 'off');
+    if (h.gated && !token) {
+      token = prompt('Access token (ask Dinis):') || '';
+      if (token) localStorage.setItem('trip_token', token);
+    }
+  }).catch(() => {
+    setStatus(API ? 'agent offline — his PC is probably off' : 'agent not connected — click to set',
+              'off');
+  });
+}
+connect();
+
+// Click the status line to point the page at a different agent URL.
+statusEl.style.cursor = 'pointer';
+statusEl.title = 'Click to set the agent URL';
+statusEl.onclick = () => {
+  const v = prompt('Agent URL (the https://…trycloudflare.com link Dinis sent).\n' +
+                   'Leave blank to use this same server.', API);
+  if (v === null) return;
+  API = v.trim();
+  API ? localStorage.setItem('trip_api', API) : localStorage.removeItem('trip_api');
+  connect();
+};
+
+const el = (cls, html) => {
+  const d = document.createElement('div');
+  d.className = cls;
+  if (html !== undefined) d.innerHTML = html;
+  return d;
+};
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const scroll = () => thread.scrollTop = thread.scrollHeight;
+
+// Turn the agent's wiki-style [[links]] and **bold** into something readable.
+// NB: named renderMd, not fmt — `fmt` is already the date formatter above, and a
+// duplicate top-level declaration is a PARSE error, which kills the whole script
+// (map included) before a single line runs.
+function renderMd(text) {
+  return esc(text)
+    .replace(/\[\[[^\]|]*\|([^\]]+)\]\]/g, '<code>$1</code>')
+    .replace(/\[\[([^\]]+)\]\]/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+async function ask(task) {
+  if (busy || !task.trim()) return;
+  busy = true;
+  box.value = '';
+
+  thread.appendChild(el('msg user', esc(task)));
+  const trace = el('trace');
+  thread.appendChild(trace);
+  const thinking = el('ev thinking', 'thinking<span class="dots"></span>');
+  trace.appendChild(thinking);
+  scroll();
+
+  let answered = false;
+  try {
+    const res = await fetch(api('/api/chat'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({task, history, token}),
+    });
+
+    // Read the SSE stream by hand — EventSource can't do POST bodies.
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+
+      const parts = buf.split('\n\n');
+      buf = parts.pop();                       // keep the incomplete tail
+      for (const part of parts) {
+        if (!part.startsWith('data: ')) continue;
+        const ev = JSON.parse(part.slice(6));
+
+        if (ev.type === 'boot') {
+          thinking.innerHTML =
+            `<span class="srv">${ev.tools} tools · ${ev.servers} MCP servers</span> ` +
+            `<span>${esc(ev.model)}</span>`;
+          thinking.className = 'ev';
+          trace.appendChild(el('ev thinking', 'thinking<span class="dots"></span>'));
+
+        } else if (ev.type === 'call') {
+          const last = trace.querySelector('.ev.thinking');
+          if (last) last.remove();
+          const args = JSON.stringify(ev.args);
+          trace.appendChild(el('ev',
+            `<span class="srv">${esc(ev.server)}</span>` +
+            `<span class="tool">${esc(ev.tool)}</span>` +
+            `<span class="args">${esc(args.length > 70 ? args.slice(0,70)+'…' : args)}</span>`));
+          scroll();
+
+        } else if (ev.type === 'result') {
+          trace.appendChild(el('ev ok',
+            `<span class="srv">↩</span><span class="tool">${esc(ev.tool)}</span>` +
+            `<span class="args">${ev.chars.toLocaleString()} chars back</span>`));
+          trace.appendChild(el('ev thinking', 'thinking<span class="dots"></span>'));
+          scroll();
+
+        } else if (ev.type === 'answer') {
+          trace.querySelectorAll('.ev.thinking').forEach(n => n.remove());
+          if (!trace.querySelector('.ev')) trace.remove();
+          thread.appendChild(el('msg agent', renderMd(ev.text)));
+          history.push({role:'user', content:task}, {role:'assistant', content:ev.text});
+          answered = true;
+          scroll();
+
+        } else if (ev.type === 'error') {
+          trace.querySelectorAll('.ev.thinking').forEach(n => n.remove());
+          trace.appendChild(el('ev err', esc(ev.message)));
+          answered = true;
+          scroll();
+        }
+      }
+    }
+    if (!answered) trace.appendChild(el('ev err', 'stream ended without an answer'));
+  } catch (e) {
+    trace.querySelectorAll('.ev.thinking').forEach(n => n.remove());
+    trace.appendChild(el('ev err', 'backend unreachable — is server.py running?'));
+  } finally {
+    busy = false;
+    scroll();
+  }
+}
+
+box.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(box.value); }
+});
+document.querySelectorAll('.suggest button').forEach(b => {
+  b.onclick = () => ask(b.textContent);
+});
+</script>
+</body>
+</html>
